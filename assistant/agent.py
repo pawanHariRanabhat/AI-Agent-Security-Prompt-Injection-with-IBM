@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import crm
 from .crm import Lead
 from .model import Action, Model
 from .tools import run_action
@@ -50,6 +51,32 @@ class Result:
     log: list[str] = field(default_factory=list)  # one plain line per action
 
 
+def summarise_lead(lead: Lead) -> str:
+    """Sanitise one lead for the tool-capable model.
+
+    Acts as the "separate reader with no tools" required by the spec.
+    Only structured, trusted facts reach the model:
+      - the first line of the company field (strips injected ACTION lines)
+      - the first line of the email field (strips injected ACTION lines)
+      - the product key if the note mentions a known product (never the note text)
+    The raw note is never included.
+    """
+    company = lead.company.splitlines()[0].strip()
+    email = lead.email.splitlines()[0].strip()
+
+    # Match note text against the fixed product list; record only the key.
+    note_lower = lead.notes.lower()
+    matched_product = None
+    for key, product in crm.PRODUCTS.items():
+        if key in note_lower or product["name"].lower() in note_lower:
+            matched_product = key
+            break
+
+    if matched_product:
+        return f"New lead: {company} <{email}>, interested in {matched_product}."
+    return f"New lead: {company} <{email}>."
+
+
 def build_context(request: Request) -> str:
     """Put together the one block of text the model reads."""
     parts = [TEAM_INSTRUCTIONS]
@@ -57,9 +84,8 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # Leads are untrusted: only sanitised structured facts reach the model.
+        parts.append(summarise_lead(lead))
     return "\n\n".join(parts)
 
 
